@@ -4,6 +4,7 @@
 
 **Commits:**
 
+- upgrade central-publishing to 0.12.0 from 0.11.0 ([98f6ae8](https://github.com/networknt/light-websocket-4j/commit/98f6ae87e30ee474df74793cbb763760e9cb0bf7)) (by Steve Hu)
 - upgrade to version 2.4.2 before release in patch branch ([53a5af8](https://github.com/networknt/light-websocket-4j/commit/53a5af8826c31104623f7a6aab93368d5e78e595)) (by Steve Hu)
 - upgrade jackson to 2.22.4 from 2.22.3 ([a40e295](https://github.com/networknt/light-websocket-4j/commit/a40e2953ecca761e6fde4150054507e3fb009052)) (by Steve Hu)
 
