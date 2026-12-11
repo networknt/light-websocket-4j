@@ -1,5 +1,12 @@
 # Change Log
 
+## [2.4.2](https://github.com/networknt/light-websocket-4j/tree/2.4.2) (2026-12-11)
+
+**Commits:**
+
+- upgrade to version 2.4.2 before release in patch branch ([53a5af8](https://github.com/networknt/light-websocket-4j/commit/53a5af8826c31104623f7a6aab93368d5e78e595)) (by Steve Hu)
+- upgrade jackson to 2.22.4 from 2.22.3 ([a40e295](https://github.com/networknt/light-websocket-4j/commit/a40e2953ecca761e6fde4150054507e3fb009052)) (by Steve Hu)
+
 ## [2.4.1](https://github.com/networknt/light-websocket-4j/tree/2.4.1) (2026-10-11)
 
 **Commits:**
