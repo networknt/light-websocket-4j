@@ -4,8 +4,10 @@ import io.undertow.websockets.core.AbstractReceiveListener;
 import io.undertow.websockets.core.BufferedBinaryMessage;
 import io.undertow.websockets.core.BufferedTextMessage;
 import io.undertow.websockets.core.CloseMessage;
+import io.undertow.websockets.core.WebSocketCallback;
 import io.undertow.websockets.core.WebSocketChannel;
 import io.undertow.websockets.core.WebSocketMessages;
+import io.undertow.websockets.core.WebSockets;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.xnio.IoUtils;
@@ -14,7 +16,9 @@ import org.xnio.Pooled;
 import java.io.IOException;
 import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Supplier;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -32,13 +36,19 @@ public class UpstreamReceiveListener extends AbstractReceiveListener {
     private final String pairId;
     private final WebSocket downstreamChannel;
     private final int maxMessageSize;
+    private final int sendTimeoutMs;
 
     public UpstreamReceiveListener(String pairId, WebSocket downstreamChannel) {
         this(pairId, downstreamChannel, WebSocketRouterConfig.DEFAULT_MAX_MESSAGE_SIZE);
     }
 
     public UpstreamReceiveListener(String pairId, WebSocket downstreamChannel, int maxMessageSize) {
+        this(pairId, downstreamChannel, maxMessageSize, WebSocketRouterConfig.DEFAULT_SEND_TIMEOUT_MS);
+    }
+
+    public UpstreamReceiveListener(String pairId, WebSocket downstreamChannel, int maxMessageSize, int sendTimeoutMs) {
         this.maxMessageSize = maxMessageSize;
+        this.sendTimeoutMs = sendTimeoutMs;
         this.pairId = pairId;
         this.downstreamChannel = downstreamChannel;
     }
@@ -70,7 +80,7 @@ public class UpstreamReceiveListener extends AbstractReceiveListener {
 
         String data = message.getData();
         LOG.trace("Forwarding text from upstream to downstream for {}", pairId);
-        downstreamChannel.sendText(data, true);
+        forward(channel, () -> downstreamChannel.sendText(data, true));
     }
 
     @Override
@@ -103,7 +113,53 @@ public class UpstreamReceiveListener extends AbstractReceiveListener {
         }
 
         LOG.trace("Forwarding binary from upstream to downstream for {}", pairId);
-        downstreamChannel.sendBinary(copy, true);
+        forward(channel, () -> downstreamChannel.sendBinary(copy, true));
+    }
+
+    private void forward(WebSocketChannel channel, Supplier<CompletableFuture<WebSocket>> send) {
+        channel.suspendReceives();
+        CompletableFuture<WebSocket> pending;
+        try {
+            pending = send.get();
+        } catch (RuntimeException failure) {
+            onSendFailure(channel, failure);
+            return;
+        }
+        pending.orTimeout(sendTimeoutMs, TimeUnit.MILLISECONDS).whenComplete((socket, failure) -> {
+            if (failure != null) {
+                onSendFailure(channel, failure);
+            } else if (channel.isOpen()) {
+                channel.resumeReceives();
+            }
+        });
+    }
+
+    private void onSendFailure(WebSocketChannel channel, Throwable failure) {
+        if (downstreamChannel.isOutputClosed() || downstreamChannel.isInputClosed()) {
+            LOG.debug("Backend closed during client message send for {}", pairId);
+        } else {
+            LOG.error("Failed to forward client message to backend for {}", pairId, failure);
+        }
+        try {
+            if (channel.isCloseFrameSent()) {
+                IoUtils.safeClose(channel);
+            } else if (channel.isOpen()) {
+                WebSockets.sendClose(CloseMessage.UNEXPECTED_ERROR, "Backend send failed", channel,
+                        new WebSocketCallback<>() {
+                            @Override
+                            public void complete(WebSocketChannel socket, Void context) {
+                                IoUtils.safeClose(socket);
+                            }
+
+                            @Override
+                            public void onError(WebSocketChannel socket, Void context, Throwable error) {
+                                IoUtils.safeClose(socket);
+                            }
+                        });
+            }
+        } finally {
+            downstreamChannel.abort();
+        }
     }
 
     @Override

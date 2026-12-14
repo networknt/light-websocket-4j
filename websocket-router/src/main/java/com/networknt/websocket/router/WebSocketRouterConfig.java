@@ -37,6 +37,8 @@ public class WebSocketRouterConfig {
     public static final int DEFAULT_IDLE_TIMEOUT_MS = 3600000;
     public static final String MAX_MESSAGE_SIZE = "maxMessageSize";
     public static final int DEFAULT_MAX_MESSAGE_SIZE = 16 * 1024 * 1024;
+    public static final String SEND_TIMEOUT_MS = "sendTimeoutMs";
+    public static final int DEFAULT_SEND_TIMEOUT_MS = 30_000;
     private static final String PATH_PREFIX_SERVICE = "pathPrefixService";
 
     @BooleanField(
@@ -79,6 +81,15 @@ public class WebSocketRouterConfig {
             min = 1
     )
     int maxMessageSize = DEFAULT_MAX_MESSAGE_SIZE;
+
+    @IntegerField(
+            configFieldName = SEND_TIMEOUT_MS,
+            externalizedKeyName = SEND_TIMEOUT_MS,
+            description = "Timeout in milliseconds for sending a message to the backend.",
+            defaultValue = "30000",
+            min = 1
+    )
+    int sendTimeoutMs = DEFAULT_SEND_TIMEOUT_MS;
 
     @MapField(
             configFieldName = PATH_PREFIX_SERVICE,
@@ -151,6 +162,10 @@ public class WebSocketRouterConfig {
         return maxMessageSize;
     }
 
+    public int getSendTimeoutMs() {
+        return sendTimeoutMs;
+    }
+
     private void setConfigData() {
         if (mappedConfig != null) {
             Object object = mappedConfig.get("enabled");
@@ -166,6 +181,13 @@ public class WebSocketRouterConfig {
                 maxMessageSize = Config.loadIntegerValue(MAX_MESSAGE_SIZE, object);
                 if (maxMessageSize < 1) {
                     throw new IllegalArgumentException("maxMessageSize must be positive");
+                }
+            }
+            object = mappedConfig.get(SEND_TIMEOUT_MS);
+            if (object != null) {
+                sendTimeoutMs = Config.loadIntegerValue(SEND_TIMEOUT_MS, object);
+                if (sendTimeoutMs < 1) {
+                    throw new IllegalArgumentException("sendTimeoutMs must be positive");
                 }
             }
         }

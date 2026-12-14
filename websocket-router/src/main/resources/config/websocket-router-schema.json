@@ -29,6 +29,12 @@
       "default" : 16777216,
       "minimum" : 1
     },
+    "sendTimeoutMs" : {
+      "type" : "integer",
+      "description" : "Timeout in milliseconds for sending a message to the backend.",
+      "default" : 30000,
+      "minimum" : 1
+    },
     "pathPrefixService" : {
       "type" : "object",
       "description" : "Map of path prefix to downstream serviceId attributes for routing when service_id header is missing.",

@@ -9,5 +9,7 @@ defaultEnvTag: ${websocket-router.defaultEnvTag:}
 idleTimeoutMs: ${websocket-router.idleTimeoutMs:3600000}
 # Maximum WebSocket message size in bytes in either direction.
 maxMessageSize: ${websocket-router.maxMessageSize:16777216}
+# Timeout in milliseconds for sending a message to the backend.
+sendTimeoutMs: ${websocket-router.sendTimeoutMs:30000}
 # Map of path prefix to downstream host attributes for routing when service_id header is missing.
 pathPrefixService: ${websocket-router.pathPrefixService:}
