@@ -13,6 +13,7 @@ import org.xnio.Pooled;
 import java.io.IOException;
 import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
+import java.util.concurrent.CompletionStage;
 
 /**
  * Undertow receive listener for the upstream (client-to-proxy) that forwards
@@ -28,10 +29,34 @@ public class UpstreamReceiveListener extends AbstractReceiveListener {
     //   - hashmap B captures service id to downstream channel relation
     private final String pairId;
     private final WebSocket downstreamChannel;
+    private final int maxMessageSize;
 
     public UpstreamReceiveListener(String pairId, WebSocket downstreamChannel) {
+        this(pairId, downstreamChannel, WebSocketRouterConfig.DEFAULT_MAX_MESSAGE_SIZE);
+    }
+
+    public UpstreamReceiveListener(String pairId, WebSocket downstreamChannel, int maxMessageSize) {
+        this.maxMessageSize = maxMessageSize;
         this.pairId = pairId;
         this.downstreamChannel = downstreamChannel;
+    }
+
+    @Override
+    protected long getMaxTextBufferSize() {
+        long undertowLimit = super.getMaxTextBufferSize();
+        return undertowLimit > 0 ? Math.min(undertowLimit, maxMessageSize) : maxMessageSize;
+    }
+
+    @Override
+    protected long getMaxBinaryBufferSize() {
+        long undertowLimit = super.getMaxBinaryBufferSize();
+        return undertowLimit > 0 ? Math.min(undertowLimit, maxMessageSize) : maxMessageSize;
+    }
+
+    static CompletionStage<?> closeBackendForOversize(WebSocket downstream) {
+        // java.net.http.WebSocket.sendClose disallows 1009.
+        return downstream.sendClose(CloseMessage.MSG_VIOLATES_POLICY, "Message too big")
+                .whenComplete((socket, failure) -> downstream.abort());
     }
 
     @Override
@@ -48,17 +73,16 @@ public class UpstreamReceiveListener extends AbstractReceiveListener {
 
     @Override
     protected void onFullBinaryMessage(final WebSocketChannel channel, final BufferedBinaryMessage message) throws IOException {
-        if(downstreamChannel.isOutputClosed()) {
-            LOG.warn("Downstream is closed. Cannot forward binary message for {}", pairId);
-            return;
-        }
-
         // Coalesce pooled buffers into a single owned ByteBuffer before freeing the pool.
         // sendBinary is asynchronous and may read the buffers after this method returns,
         // so we must not free the pooled buffers until the copy is made.
         Pooled<ByteBuffer[]> pooled = message.getData();
         ByteBuffer copy;
         try {
+            if (downstreamChannel.isOutputClosed()) {
+                LOG.warn("Downstream is closed. Cannot forward binary message for {}", pairId);
+                return;
+            }
             ByteBuffer[] buffers = pooled.getResource();
             long totalBytes = 0L;
             for (ByteBuffer buf : buffers) {
@@ -97,6 +121,12 @@ public class UpstreamReceiveListener extends AbstractReceiveListener {
 
     @Override
     protected void onError(final WebSocketChannel channel, final Throwable error) {
+        if (channel.getCloseCode() == CloseMessage.MSG_TOO_BIG) {
+            // Undertow has already queued the 1009 close. Let it flush.
+            channel.suspendReceives();
+            closeBackendForOversize(downstreamChannel);
+            return;
+        }
         LOG.error("Upstream error for {}", pairId, error);
         IoUtils.safeClose(channel);
 
