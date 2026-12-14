@@ -97,6 +97,87 @@ class MessageBufferTest {
         }
     }
 
+    @Test
+    void waitsForEachBackendSendBeforeForwardingTheNextMessage() throws Exception {
+        try (var pair = new Pair(100)) {
+            for (int i = 0; i < 12; i++) {
+                if (i % 2 == 0) {
+                    pair.client.sendText("message-" + i, true).get(5, TimeUnit.SECONDS);
+                } else {
+                    pair.client.sendBinary(ByteBuffer.wrap(new byte[]{(byte) i}), true).get(5, TimeUnit.SECONDS);
+                }
+            }
+            for (int i = 0; i < 12; i++) {
+                var send = pair.backendSends.poll(5, TimeUnit.SECONDS);
+                assertNotNull(send);
+                if (i % 2 == 0) {
+                    assertEquals("message-" + i, send.message());
+                } else {
+                    assertArrayEquals(new byte[]{(byte) i}, (byte[]) send.message());
+                }
+                if (i == 0) {
+                    assertNull(pair.backendSends.poll(200, TimeUnit.MILLISECONDS),
+                            "No second send may start while the first is pending");
+                }
+                send.result().complete(pair.backend);
+            }
+            pair.client.sendClose(1000, "done").get(5, TimeUnit.SECONDS);
+            assertEquals(1000, pair.backendClose.get(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void abortsBackendAndClosesClientWhenSendFails() throws Exception {
+        try (var pair = new Pair(100)) {
+            pair.client.sendText("message", true).get(5, TimeUnit.SECONDS);
+            var send = pair.backendSends.poll(5, TimeUnit.SECONDS);
+            assertNotNull(send);
+            send.result().completeExceptionally(new java.io.IOException("test backend send failure"));
+            assertEquals(1011, pair.next());
+            pair.backendAborted.get(5, TimeUnit.SECONDS);
+            pair.frontendClosed.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void closesClientWhenBackendClosesDuringPendingSend() throws Exception {
+        for (boolean sendFails : new boolean[]{false, true}) {
+            try (var pair = new Pair(100)) {
+                pair.client.sendText("pending", true).get(5, TimeUnit.SECONDS);
+                var send = pair.backendSends.poll(5, TimeUnit.SECONDS);
+                assertNotNull(send);
+                pair.backendInputClosed = true;
+                pair.receiver.onClose(pair.backend, 1000, "done");
+                assertEquals(1000, pair.next());
+
+                if (sendFails) {
+                    send.result().completeExceptionally(new java.io.IOException("backend closed"));
+                    pair.backendAborted.get(5, TimeUnit.SECONDS);
+                } else {
+                    send.result().complete(pair.backend);
+                }
+                pair.frontendClosed.get(5, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    @Test
+    void timesOutStalledBackendSendAndClosesPair() throws Exception {
+        try (var pair = new Pair(100, 250)) {
+            pair.client.sendBinary(ByteBuffer.wrap(new byte[]{1}), true).get(5, TimeUnit.SECONDS);
+            var send = pair.backendSends.poll(5, TimeUnit.SECONDS);
+            assertNotNull(send);
+            var failure = assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> send.result().get(5, TimeUnit.SECONDS));
+            assertInstanceOf(java.util.concurrent.TimeoutException.class, failure.getCause());
+            assertEquals(1011, pair.next());
+            pair.backendAborted.get(5, TimeUnit.SECONDS);
+            pair.frontendClosed.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    private record BackendSend(Object message, CompletableFuture<WebSocket> result) {}
+
     private static Object buffer(DownstreamReceiveListener receiver, String fieldName) throws Exception {
         var field = DownstreamReceiveListener.class.getDeclaredField(fieldName);
         field.setAccessible(true);
@@ -106,6 +187,7 @@ class MessageBufferTest {
     private static final class Pair implements AutoCloseable {
         private final LinkedBlockingQueue<Object> received = new LinkedBlockingQueue<>();
         private final CompletableFuture<Void> frontendClosed = new CompletableFuture<>();
+        private final LinkedBlockingQueue<BackendSend> backendSends = new LinkedBlockingQueue<>();
         private final CompletableFuture<Integer> backendClose = new CompletableFuture<>();
         private final CompletableFuture<Void> backendAborted = new CompletableFuture<>();
         private final HttpClient httpClient = HttpClient.newHttpClient();
@@ -114,11 +196,29 @@ class MessageBufferTest {
         private final WebSocket backend;
         private final DownstreamReceiveListener receiver;
 
+        private volatile boolean backendInputClosed;
+
         Pair(int maxMessageSize) throws Exception {
+            this(maxMessageSize, WebSocketRouterConfig.DEFAULT_SEND_TIMEOUT_MS);
+        }
+
+        Pair(int maxMessageSize, int sendTimeoutMs) throws Exception {
             backend = (WebSocket) Proxy.newProxyInstance(WebSocket.class.getClassLoader(),
                     new Class<?>[]{WebSocket.class}, (socket, method, args) -> switch (method.getName()) {
                         case "request" -> null;
                         case "isOutputClosed" -> backendClose.isDone();
+                        case "isInputClosed" -> backendInputClosed;
+                        case "sendText", "sendBinary" -> {
+                            Object message = args[0];
+                            if (message instanceof ByteBuffer buffer) {
+                                byte[] bytes = new byte[buffer.remaining()];
+                                buffer.duplicate().get(bytes);
+                                message = bytes;
+                            }
+                            var result = new CompletableFuture<WebSocket>();
+                            backendSends.add(new BackendSend(message, result));
+                            yield result;
+                        }
                         case "sendClose" -> {
                             backendClose.complete((Integer) args[0]);
                             yield CompletableFuture.completedFuture(socket);
@@ -133,7 +233,7 @@ class MessageBufferTest {
             server = Undertow.builder().addHttpListener(0, "127.0.0.1")
                     .setHandler(Handlers.websocket((exchange, channel) -> {
                         channel.addCloseTask(closed -> frontendClosed.complete(null));
-                        channel.getReceiveSetter().set(new UpstreamReceiveListener("test", backend, maxMessageSize));
+                        channel.getReceiveSetter().set(new UpstreamReceiveListener("test", backend, maxMessageSize, sendTimeoutMs));
                         channel.resumeReceives();
                         frontend.complete(channel);
                     })).build();

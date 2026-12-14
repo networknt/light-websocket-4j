@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The WebSocket router now caps messages in both directions at 16 MiB by default, including for existing deployments. Set `websocket-router.maxMessageSize` in bytes to accommodate larger messages. If configured, stricter Undertow limits still apply to client traffic.
+- The WebSocket router now closes the connection when a backend message send exceeds 30 seconds, including for existing deployments. Set `websocket-router.sendTimeoutMs` in milliseconds to adjust the deadline.
 
 ## [2.5.1](https://github.com/networknt/light-websocket-4j/tree/2.5.1) (2026-11-21)
 
