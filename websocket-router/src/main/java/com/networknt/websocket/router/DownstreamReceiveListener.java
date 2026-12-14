@@ -6,6 +6,7 @@ import io.undertow.websockets.core.WebSocketChannel;
 import io.undertow.websockets.core.WebSockets;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.xnio.IoUtils;
 
 import java.io.ByteArrayOutputStream;
 import java.net.http.WebSocket;
@@ -26,10 +27,25 @@ public class DownstreamReceiveListener implements WebSocket.Listener {
     //   - hashmap captures session id to upstream channel relation
     private final String pairId;
     private final WebSocketChannel upstreamChannel;
-    private final StringBuilder textBuffer = new StringBuilder();
-    private final ByteArrayOutputStream binaryBuffer = new ByteArrayOutputStream();
+    private static final int RETAINED_CAPACITY = 64 * 1024;
+
+    private final int maxMessageSize;
+    private StringBuilder textBuffer;
+    private BinaryBuffer binaryBuffer;
+    private long textBytes;
+
+    private static final class BinaryBuffer extends ByteArrayOutputStream {
+        int capacity() {
+            return buf.length;
+        }
+    }
 
     public DownstreamReceiveListener(String pairId, WebSocketChannel upstreamChannel) {
+        this(pairId, upstreamChannel, WebSocketRouterConfig.DEFAULT_MAX_MESSAGE_SIZE);
+    }
+
+    public DownstreamReceiveListener(String pairId, WebSocketChannel upstreamChannel, int maxMessageSize) {
+        this.maxMessageSize = maxMessageSize;
         this.pairId = pairId;
         this.upstreamChannel = upstreamChannel;
     }
@@ -42,13 +58,31 @@ public class DownstreamReceiveListener implements WebSocket.Listener {
 
     @Override
     public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
-        textBuffer.append(data);
-        if(!last) {
-            webSocket.request(1);
-            return CompletableFuture.completedFuture(null);
+        textBytes += utf8Bytes(data);
+        if (textBytes > maxMessageSize) {
+            return rejectMessage(webSocket);
         }
-        String message = textBuffer.toString();
-        textBuffer.setLength(0);
+
+        String message;
+        if (last && (textBuffer == null || textBuffer.isEmpty())) {
+            message = data.toString();
+        } else {
+            if (textBuffer == null) {
+                textBuffer = new StringBuilder();
+            }
+            textBuffer.append(data);
+            if (!last) {
+                webSocket.request(1);
+                return CompletableFuture.completedFuture(null);
+            }
+            message = textBuffer.toString();
+            if (textBuffer.capacity() > RETAINED_CAPACITY / Character.BYTES) {
+                textBuffer = null;
+            } else {
+                textBuffer.setLength(0);
+            }
+        }
+        textBytes = 0;
 
         if(!upstreamChannel.isOpen()) {
             LOG.warn("Upstream is closed. Cannot forward text message for {}", pairId);
@@ -76,15 +110,29 @@ public class DownstreamReceiveListener implements WebSocket.Listener {
 
     @Override
     public CompletionStage<?> onBinary(WebSocket webSocket, ByteBuffer data, boolean last) {
-        byte[] chunk = new byte[data.remaining()];
-        data.get(chunk);
-        binaryBuffer.write(chunk, 0, chunk.length);
-        if(!last) {
-            webSocket.request(1);
-            return CompletableFuture.completedFuture(null);
+        int buffered = binaryBuffer == null ? 0 : binaryBuffer.size();
+        if (data.remaining() > maxMessageSize - buffered) {
+            return rejectMessage(webSocket);
         }
-        byte[] bytes = binaryBuffer.toByteArray();
-        binaryBuffer.reset();
+
+        byte[] bytes = new byte[data.remaining()];
+        data.get(bytes);
+        if (!last || buffered != 0) {
+            if (binaryBuffer == null) {
+                binaryBuffer = new BinaryBuffer();
+            }
+            binaryBuffer.writeBytes(bytes);
+            if (!last) {
+                webSocket.request(1);
+                return CompletableFuture.completedFuture(null);
+            }
+            bytes = binaryBuffer.toByteArray();
+            if (binaryBuffer.capacity() > RETAINED_CAPACITY) {
+                binaryBuffer = null;
+            } else {
+                binaryBuffer.reset();
+            }
+        }
 
         if(!upstreamChannel.isOpen()) {
             LOG.warn("Upstream is closed. Cannot forward binary message for {}", pairId);
@@ -110,6 +158,47 @@ public class DownstreamReceiveListener implements WebSocket.Listener {
         return future;
     }
 
+    private long utf8Bytes(CharSequence data) {
+        // A surrogate pair can straddle callbacks. Account for the extra byte
+        // when its low surrogate arrives.
+        char previous = textBuffer == null || textBuffer.isEmpty()
+                ? 0 : textBuffer.charAt(textBuffer.length() - 1);
+        long bytes = 0;
+        for (int i = 0; i < data.length(); i++) {
+            char current = data.charAt(i);
+            if (current < 0x80 || (Character.isHighSurrogate(previous) && Character.isLowSurrogate(current))) {
+                bytes++;
+            } else {
+                bytes += current < 0x800 ? 2 : 3;
+            }
+            previous = current;
+        }
+        return bytes;
+    }
+
+    private CompletionStage<?> rejectMessage(WebSocket webSocket) {
+        LOG.warn("Backend-to-client message exceeded the {} byte limit for {}", maxMessageSize, pairId);
+        textBuffer = null;
+        binaryBuffer = null;
+        textBytes = 0;
+        if (upstreamChannel.isOpen()) {
+            upstreamChannel.suspendReceives();
+            WebSockets.sendClose(CloseMessage.MSG_TOO_BIG, "Message too big", upstreamChannel,
+                    new WebSocketCallback<>() {
+                        @Override
+                        public void complete(WebSocketChannel channel, Void context) {
+                            IoUtils.safeClose(channel);
+                        }
+
+                        @Override
+                        public void onError(WebSocketChannel channel, Void context, Throwable error) {
+                            IoUtils.safeClose(channel);
+                        }
+                    });
+        }
+        return UpstreamReceiveListener.closeBackendForOversize(webSocket);
+    }
+
     @Override
     public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
         if(!upstreamChannel.isOpen()) {
@@ -130,7 +219,7 @@ public class DownstreamReceiveListener implements WebSocket.Listener {
     public void onError(WebSocket webSocket, Throwable error) {
         LOG.error("Downstream error for {}", pairId, error);
 
-        if (upstreamChannel.isOpen()) {
+        if (upstreamChannel.isOpen() && !upstreamChannel.isCloseFrameSent()) {
             LOG.trace("Closing upstream for {} due to downstream error", pairId);
             WebSockets.sendClose(CloseMessage.UNEXPECTED_ERROR, "Downstream encountered error", upstreamChannel, null);
         }

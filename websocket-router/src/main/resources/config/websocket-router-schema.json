@@ -23,6 +23,12 @@
       "default" : 3600000,
       "minimum" : 1
     },
+    "maxMessageSize" : {
+      "type" : "integer",
+      "description" : "Maximum WebSocket message size in bytes in either direction.",
+      "default" : 16777216,
+      "minimum" : 1
+    },
     "pathPrefixService" : {
       "type" : "object",
       "description" : "Map of path prefix to downstream serviceId attributes for routing when service_id header is missing.",
