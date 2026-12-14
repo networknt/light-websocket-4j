@@ -1,5 +1,9 @@
 # Change Log
 
+## Unreleased
+
+- The WebSocket router now caps messages in both directions at 16 MiB by default, including for existing deployments. Set `websocket-router.maxMessageSize` in bytes to accommodate larger messages. If configured, stricter Undertow limits still apply to client traffic.
+
 ## [2.4.1](https://github.com/networknt/light-websocket-4j/tree/2.4.1) (2026-10-11)
 
 **Commits:**

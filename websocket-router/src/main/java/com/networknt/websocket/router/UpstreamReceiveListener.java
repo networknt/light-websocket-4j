@@ -5,6 +5,7 @@ import io.undertow.websockets.core.BufferedBinaryMessage;
 import io.undertow.websockets.core.BufferedTextMessage;
 import io.undertow.websockets.core.CloseMessage;
 import io.undertow.websockets.core.WebSocketChannel;
+import io.undertow.websockets.core.WebSocketMessages;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.xnio.IoUtils;
@@ -14,6 +15,7 @@ import java.io.IOException;
 import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Undertow receive listener for the upstream (client-to-proxy) that forwards
@@ -121,9 +123,15 @@ public class UpstreamReceiveListener extends AbstractReceiveListener {
 
     @Override
     protected void onError(final WebSocketChannel channel, final Throwable error) {
-        if (channel.getCloseCode() == CloseMessage.MSG_TOO_BIG) {
-            // Undertow has already queued the 1009 close. Let it flush.
+        if (channel.getCloseCode() == CloseMessage.MSG_TOO_BIG && error instanceof IOException
+                && (WebSocketMessages.MESSAGES.messageToBig(getMaxTextBufferSize()).equals(error.getMessage())
+                || WebSocketMessages.MESSAGES.messageToBig(getMaxBinaryBufferSize()).equals(error.getMessage()))) {
+            LOG.warn("Client-to-backend message rejected for {} (configured limit {} bytes): {}",
+                    pairId, maxMessageSize, error.getMessage());
+            // Undertow queued its own 1009 frame without exposing a send callback.
+            // Allow time for it to flush, then close even if the peer never replies.
             channel.suspendReceives();
+            channel.getIoThread().executeAfter(() -> IoUtils.safeClose(channel), 1, TimeUnit.SECONDS);
             closeBackendForOversize(downstreamChannel);
             return;
         }

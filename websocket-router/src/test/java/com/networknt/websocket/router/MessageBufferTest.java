@@ -105,6 +105,7 @@ class MessageBufferTest {
 
     private static final class Pair implements AutoCloseable {
         private final LinkedBlockingQueue<Object> received = new LinkedBlockingQueue<>();
+        private final CompletableFuture<Void> frontendClosed = new CompletableFuture<>();
         private final CompletableFuture<Integer> backendClose = new CompletableFuture<>();
         private final CompletableFuture<Void> backendAborted = new CompletableFuture<>();
         private final HttpClient httpClient = HttpClient.newHttpClient();
@@ -131,6 +132,7 @@ class MessageBufferTest {
             var frontend = new CompletableFuture<WebSocketChannel>();
             server = Undertow.builder().addHttpListener(0, "127.0.0.1")
                     .setHandler(Handlers.websocket((exchange, channel) -> {
+                        channel.addCloseTask(closed -> frontendClosed.complete(null));
                         channel.getReceiveSetter().set(new UpstreamReceiveListener("test", backend, maxMessageSize));
                         channel.resumeReceives();
                         frontend.complete(channel);
@@ -189,6 +191,7 @@ class MessageBufferTest {
             assertEquals(1009, next());
             assertEquals(1008, backendClose.get(5, TimeUnit.SECONDS));
             backendAborted.get(5, TimeUnit.SECONDS);
+            frontendClosed.get(5, TimeUnit.SECONDS);
         }
 
         @Override

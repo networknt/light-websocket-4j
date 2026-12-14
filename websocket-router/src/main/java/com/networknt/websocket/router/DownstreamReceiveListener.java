@@ -6,6 +6,7 @@ import io.undertow.websockets.core.WebSocketChannel;
 import io.undertow.websockets.core.WebSockets;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.xnio.IoUtils;
 
 import java.io.ByteArrayOutputStream;
 import java.net.http.WebSocket;
@@ -176,12 +177,24 @@ public class DownstreamReceiveListener implements WebSocket.Listener {
     }
 
     private CompletionStage<?> rejectMessage(WebSocket webSocket) {
+        LOG.warn("Backend-to-client message exceeded the {} byte limit for {}", maxMessageSize, pairId);
         textBuffer = null;
         binaryBuffer = null;
         textBytes = 0;
         if (upstreamChannel.isOpen()) {
             upstreamChannel.suspendReceives();
-            WebSockets.sendClose(CloseMessage.MSG_TOO_BIG, "Message too big", upstreamChannel, null);
+            WebSockets.sendClose(CloseMessage.MSG_TOO_BIG, "Message too big", upstreamChannel,
+                    new WebSocketCallback<>() {
+                        @Override
+                        public void complete(WebSocketChannel channel, Void context) {
+                            IoUtils.safeClose(channel);
+                        }
+
+                        @Override
+                        public void onError(WebSocketChannel channel, Void context, Throwable error) {
+                            IoUtils.safeClose(channel);
+                        }
+                    });
         }
         return UpstreamReceiveListener.closeBackendForOversize(webSocket);
     }
