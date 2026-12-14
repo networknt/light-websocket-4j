@@ -27,6 +27,7 @@
 - upgrade logback to 1.6.6 from 1.6.5 ([a8f78c5](https://github.com/networknt/light-websocket-4j/commit/a8f78c5a5d38282c185d3c5e6fc397e149524019)) (by Steve Hu)
 - upgrade maven-version to 2.23.0 from 2.22.0 ([048acd9](https://github.com/networknt/light-websocket-4j/commit/048acd97ee4873be85501dd68924128fbac2b905)) (by Steve Hu)
 - upgrade to version 2.4.2-SNAPSHOT after release in master branch ([2283f66](https://github.com/networknt/light-websocket-4j/commit/2283f6643a65896facb0e50eb2432ac496d7c62d)) (by Steve Hu)
+
 ## [2.4.1](https://github.com/networknt/light-websocket-4j/tree/2.4.1) (2026-10-11)
 
 **Commits:**
