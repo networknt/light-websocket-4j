@@ -4,8 +4,10 @@ import io.undertow.websockets.core.AbstractReceiveListener;
 import io.undertow.websockets.core.BufferedBinaryMessage;
 import io.undertow.websockets.core.BufferedTextMessage;
 import io.undertow.websockets.core.CloseMessage;
+import io.undertow.websockets.core.WebSocketCallback;
 import io.undertow.websockets.core.WebSocketChannel;
 import io.undertow.websockets.core.WebSocketMessages;
+import io.undertow.websockets.core.WebSockets;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.xnio.IoUtils;
@@ -15,6 +17,7 @@ import java.io.IOException;
 import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Supplier;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -70,7 +73,7 @@ public class UpstreamReceiveListener extends AbstractReceiveListener {
 
         String data = message.getData();
         LOG.trace("Forwarding text from upstream to downstream for {}", pairId);
-        downstreamChannel.sendText(data, true);
+        forward(channel, () -> downstreamChannel.sendText(data, true));
     }
 
     @Override
@@ -103,7 +106,47 @@ public class UpstreamReceiveListener extends AbstractReceiveListener {
         }
 
         LOG.trace("Forwarding binary from upstream to downstream for {}", pairId);
-        downstreamChannel.sendBinary(copy, true);
+        forward(channel, () -> downstreamChannel.sendBinary(copy, true));
+    }
+
+    private void forward(WebSocketChannel channel, Supplier<CompletionStage<WebSocket>> send) {
+        channel.suspendReceives();
+        CompletionStage<WebSocket> pending;
+        try {
+            pending = send.get();
+        } catch (RuntimeException failure) {
+            onSendFailure(channel, failure);
+            return;
+        }
+        pending.whenComplete((socket, failure) -> {
+            if (failure != null) {
+                onSendFailure(channel, failure);
+            } else if (channel.isOpen() && !channel.isCloseFrameSent() && !channel.isCloseFrameReceived()) {
+                channel.resumeReceives();
+            }
+        });
+    }
+
+    private void onSendFailure(WebSocketChannel channel, Throwable failure) {
+        LOG.error("Failed to forward client message to backend for {}", pairId, failure);
+        try {
+            if (channel.isOpen() && !channel.isCloseFrameSent()) {
+                WebSockets.sendClose(CloseMessage.UNEXPECTED_ERROR, "Backend send failed", channel,
+                        new WebSocketCallback<>() {
+                            @Override
+                            public void complete(WebSocketChannel socket, Void context) {
+                                IoUtils.safeClose(socket);
+                            }
+
+                            @Override
+                            public void onError(WebSocketChannel socket, Void context, Throwable error) {
+                                IoUtils.safeClose(socket);
+                            }
+                        });
+            }
+        } finally {
+            downstreamChannel.abort();
+        }
     }
 
     @Override
