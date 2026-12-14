@@ -16,6 +16,7 @@ import org.xnio.Pooled;
 import java.io.IOException;
 import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
 import java.util.concurrent.TimeUnit;
@@ -35,13 +36,19 @@ public class UpstreamReceiveListener extends AbstractReceiveListener {
     private final String pairId;
     private final WebSocket downstreamChannel;
     private final int maxMessageSize;
+    private final int sendTimeoutMs;
 
     public UpstreamReceiveListener(String pairId, WebSocket downstreamChannel) {
         this(pairId, downstreamChannel, WebSocketRouterConfig.DEFAULT_MAX_MESSAGE_SIZE);
     }
 
     public UpstreamReceiveListener(String pairId, WebSocket downstreamChannel, int maxMessageSize) {
+        this(pairId, downstreamChannel, maxMessageSize, WebSocketRouterConfig.DEFAULT_SEND_TIMEOUT_MS);
+    }
+
+    public UpstreamReceiveListener(String pairId, WebSocket downstreamChannel, int maxMessageSize, int sendTimeoutMs) {
         this.maxMessageSize = maxMessageSize;
+        this.sendTimeoutMs = sendTimeoutMs;
         this.pairId = pairId;
         this.downstreamChannel = downstreamChannel;
     }
@@ -109,28 +116,34 @@ public class UpstreamReceiveListener extends AbstractReceiveListener {
         forward(channel, () -> downstreamChannel.sendBinary(copy, true));
     }
 
-    private void forward(WebSocketChannel channel, Supplier<CompletionStage<WebSocket>> send) {
+    private void forward(WebSocketChannel channel, Supplier<CompletableFuture<WebSocket>> send) {
         channel.suspendReceives();
-        CompletionStage<WebSocket> pending;
+        CompletableFuture<WebSocket> pending;
         try {
             pending = send.get();
         } catch (RuntimeException failure) {
             onSendFailure(channel, failure);
             return;
         }
-        pending.whenComplete((socket, failure) -> {
+        pending.orTimeout(sendTimeoutMs, TimeUnit.MILLISECONDS).whenComplete((socket, failure) -> {
             if (failure != null) {
                 onSendFailure(channel, failure);
-            } else if (channel.isOpen() && !channel.isCloseFrameSent() && !channel.isCloseFrameReceived()) {
+            } else if (channel.isOpen()) {
                 channel.resumeReceives();
             }
         });
     }
 
     private void onSendFailure(WebSocketChannel channel, Throwable failure) {
-        LOG.error("Failed to forward client message to backend for {}", pairId, failure);
+        if (downstreamChannel.isOutputClosed() || downstreamChannel.isInputClosed()) {
+            LOG.debug("Backend closed during client message send for {}", pairId);
+        } else {
+            LOG.error("Failed to forward client message to backend for {}", pairId, failure);
+        }
         try {
-            if (channel.isOpen() && !channel.isCloseFrameSent()) {
+            if (channel.isCloseFrameSent()) {
+                IoUtils.safeClose(channel);
+            } else if (channel.isOpen()) {
                 WebSockets.sendClose(CloseMessage.UNEXPECTED_ERROR, "Backend send failed", channel,
                         new WebSocketCallback<>() {
                             @Override

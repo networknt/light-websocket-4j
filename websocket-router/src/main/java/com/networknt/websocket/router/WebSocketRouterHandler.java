@@ -330,7 +330,8 @@ public class WebSocketRouterHandler implements MiddlewareHandler {
                             return;
                         }
 
-                        upstreamChannel.getReceiveSetter().set(new UpstreamReceiveListener(pairId, downstream, config.getMaxMessageSize()));
+                        upstreamChannel.getReceiveSetter().set(new UpstreamReceiveListener(
+                                pairId, downstream, config.getMaxMessageSize(), config.getSendTimeoutMs()));
                         upstreamChannel.resumeReceives();
                         LOG.trace("Established pair {} for {}", pairId, exchange.getRequestURI());
                     });

@@ -139,6 +139,43 @@ class MessageBufferTest {
         }
     }
 
+    @Test
+    void closesClientWhenBackendClosesDuringPendingSend() throws Exception {
+        for (boolean sendFails : new boolean[]{false, true}) {
+            try (var pair = new Pair(100)) {
+                pair.client.sendText("pending", true).get(5, TimeUnit.SECONDS);
+                var send = pair.backendSends.poll(5, TimeUnit.SECONDS);
+                assertNotNull(send);
+                pair.backendInputClosed = true;
+                pair.receiver.onClose(pair.backend, 1000, "done");
+                assertEquals(1000, pair.next());
+
+                if (sendFails) {
+                    send.result().completeExceptionally(new java.io.IOException("backend closed"));
+                    pair.backendAborted.get(5, TimeUnit.SECONDS);
+                } else {
+                    send.result().complete(pair.backend);
+                }
+                pair.frontendClosed.get(5, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    @Test
+    void timesOutStalledBackendSendAndClosesPair() throws Exception {
+        try (var pair = new Pair(100, 250)) {
+            pair.client.sendBinary(ByteBuffer.wrap(new byte[]{1}), true).get(5, TimeUnit.SECONDS);
+            var send = pair.backendSends.poll(5, TimeUnit.SECONDS);
+            assertNotNull(send);
+            var failure = assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> send.result().get(5, TimeUnit.SECONDS));
+            assertInstanceOf(java.util.concurrent.TimeoutException.class, failure.getCause());
+            assertEquals(1011, pair.next());
+            pair.backendAborted.get(5, TimeUnit.SECONDS);
+            pair.frontendClosed.get(5, TimeUnit.SECONDS);
+        }
+    }
+
     private record BackendSend(Object message, CompletableFuture<WebSocket> result) {}
 
     private static Object buffer(DownstreamReceiveListener receiver, String fieldName) throws Exception {
@@ -159,11 +196,18 @@ class MessageBufferTest {
         private final WebSocket backend;
         private final DownstreamReceiveListener receiver;
 
+        private volatile boolean backendInputClosed;
+
         Pair(int maxMessageSize) throws Exception {
+            this(maxMessageSize, WebSocketRouterConfig.DEFAULT_SEND_TIMEOUT_MS);
+        }
+
+        Pair(int maxMessageSize, int sendTimeoutMs) throws Exception {
             backend = (WebSocket) Proxy.newProxyInstance(WebSocket.class.getClassLoader(),
                     new Class<?>[]{WebSocket.class}, (socket, method, args) -> switch (method.getName()) {
                         case "request" -> null;
                         case "isOutputClosed" -> backendClose.isDone();
+                        case "isInputClosed" -> backendInputClosed;
                         case "sendText", "sendBinary" -> {
                             Object message = args[0];
                             if (message instanceof ByteBuffer buffer) {
@@ -189,7 +233,7 @@ class MessageBufferTest {
             server = Undertow.builder().addHttpListener(0, "127.0.0.1")
                     .setHandler(Handlers.websocket((exchange, channel) -> {
                         channel.addCloseTask(closed -> frontendClosed.complete(null));
-                        channel.getReceiveSetter().set(new UpstreamReceiveListener("test", backend, maxMessageSize));
+                        channel.getReceiveSetter().set(new UpstreamReceiveListener("test", backend, maxMessageSize, sendTimeoutMs));
                         channel.resumeReceives();
                         frontend.complete(channel);
                     })).build();
