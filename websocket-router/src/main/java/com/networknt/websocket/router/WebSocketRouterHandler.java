@@ -322,7 +322,7 @@ public class WebSocketRouterHandler implements MiddlewareHandler {
         }
 
         try {
-            return wsBuilder.buildAsync(new URI(wsURL), new DownstreamReceiveListener(pairId, upstreamChannel))
+            return wsBuilder.buildAsync(new URI(wsURL), new DownstreamReceiveListener(pairId, upstreamChannel, config.getMaxMessageSize()))
                     .whenComplete((downstream, throwable) -> {
                         if(throwable != null) {
                             LOG.error("Failed to connect to downstream server at {}", wsURL, throwable);
@@ -330,7 +330,7 @@ public class WebSocketRouterHandler implements MiddlewareHandler {
                             return;
                         }
 
-                        upstreamChannel.getReceiveSetter().set(new UpstreamReceiveListener(pairId, downstream));
+                        upstreamChannel.getReceiveSetter().set(new UpstreamReceiveListener(pairId, downstream, config.getMaxMessageSize()));
                         upstreamChannel.resumeReceives();
                         LOG.trace("Established pair {} for {}", pairId, exchange.getRequestURI());
                     });

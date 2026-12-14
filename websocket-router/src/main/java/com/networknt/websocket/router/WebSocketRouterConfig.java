@@ -35,6 +35,8 @@ public class WebSocketRouterConfig {
     public static final String DEFAULT_ENV_TAG = "defaultEnvTag";
     public static final String IDLE_TIMEOUT_MS = "idleTimeoutMs";
     public static final int DEFAULT_IDLE_TIMEOUT_MS = 3600000;
+    public static final String MAX_MESSAGE_SIZE = "maxMessageSize";
+    public static final int DEFAULT_MAX_MESSAGE_SIZE = 16 * 1024 * 1024;
     private static final String PATH_PREFIX_SERVICE = "pathPrefixService";
 
     @BooleanField(
@@ -68,6 +70,15 @@ public class WebSocketRouterConfig {
             min = 1
     )
     int idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS;
+
+    @IntegerField(
+            configFieldName = MAX_MESSAGE_SIZE,
+            externalizedKeyName = MAX_MESSAGE_SIZE,
+            description = "Maximum WebSocket message size in bytes in either direction.",
+            defaultValue = "16777216",
+            min = 1
+    )
+    int maxMessageSize = DEFAULT_MAX_MESSAGE_SIZE;
 
     @MapField(
             configFieldName = PATH_PREFIX_SERVICE,
@@ -136,6 +147,10 @@ public class WebSocketRouterConfig {
         return idleTimeoutMs;
     }
 
+    public int getMaxMessageSize() {
+        return maxMessageSize;
+    }
+
     private void setConfigData() {
         if (mappedConfig != null) {
             Object object = mappedConfig.get("enabled");
@@ -146,6 +161,13 @@ public class WebSocketRouterConfig {
             if(object != null) defaultEnvTag = (String)object;
             object = mappedConfig.get(IDLE_TIMEOUT_MS);
             if(object != null) idleTimeoutMs = Config.loadIntegerValue(IDLE_TIMEOUT_MS, object);
+            object = mappedConfig.get(MAX_MESSAGE_SIZE);
+            if (object != null) {
+                maxMessageSize = Config.loadIntegerValue(MAX_MESSAGE_SIZE, object);
+                if (maxMessageSize < 1) {
+                    throw new IllegalArgumentException("maxMessageSize must be positive");
+                }
+            }
         }
         setPathPrefixService();
     }
